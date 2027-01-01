@@ -44,7 +44,18 @@ low-resolution-height = 300
 #label = "/usr/local/share/detectionator/models/coco_labels_yolov5.txt"
 label = "/usr/local/share/detectionator/models/coco_labels.txt"
 log-level = "info"
-match = ["bird", "bear", "cat", "cow", "dog", "elephant", "giraffe", "horse", "sheep", "zebra"]
+match = [
+  "bird",
+  "bear",
+  "cat",
+  "cow",
+  "dog",
+  "elephant",
+  "giraffe",
+  "horse",
+  "sheep",
+  "zebra",
+]
 #model = "/usr/local/share/detectionator/models/yolov5s-fp16.tflite"
 model = "/usr/local/share/detectionator/models/mobilenet_v2.tflite"
 output = "~/Pictures"

@@ -24,7 +24,12 @@ from picamera2.encoders import H264Encoder, Quality
 from picamera2.outputs import FfmpegOutput
 import piexif
 import sdnotify
-import tflite_runtime.interpreter as tflite
+
+try:
+    import tflite_runtime.interpreter as tflite
+except ModuleNotFoundError:
+    # The successor to tflite-runtime, which supports newer versions of Python.
+    import ai_edge_litert.interpreter as tflite
 
 from exif_utils import (
     degrees_decimal_to_degrees_minutes_seconds,
@@ -142,53 +147,42 @@ def detections_are_duplicates(d1, d2, min_overlap: float):
     return rectangles_are_duplicates(d1[1], d2[1], min_overlap)
 
 
+# Merge all of the items for which should_merge returns true.
+# Merging repeats until nothing else can be merged, since a merged item may overlap more items than the originals.
+def merge_items(items, should_merge, merge):
+    merged = []
+    for item in items:
+        while True:
+            overlapping = [other for other in merged if should_merge(other, item)]
+            if not overlapping:
+                break
+            merged = [other for other in merged if not should_merge(other, item)]
+            for other in overlapping:
+                item = merge(other, item)
+        merged.append(item)
+    return merged
+
+
 # Combine detections at overlapping coordinates.
 # The min_overlap parameter is used to determine the minimum percentage of overlapping rectangles that is considered a duplicate.
 # Duplicate detections are combined to a single detection.
 # The coordinates for the combined bounding box are the minimum coordinates that encapsulate all of the individual bounding boxes.
 def combine_duplicate_detections(detections, min_overlap: float):
-    if len(detections) <= 1:
-        return detections
-
-    deduplicated_detections = []
-    sorted_detections = sorted(
-        detections, key=lambda y: (y[1][0], y[1][1], y[1][2], y[1][3])
+    return merge_items(
+        sorted(detections, key=lambda detection: tuple(detection[1])),
+        lambda d1, d2: detections_are_duplicates(d1, d2, min_overlap),
+        combine_detections,
     )
-    i = 0
-    while i < len(sorted_detections) - 1:
-        current = sorted_detections[i]
-        j = 0
-        while i + j < len(sorted_detections) and detections_are_duplicates(
-            current, sorted_detections[j], min_overlap
-        ):
-            current = combine_detections(current, sorted_detections[j])
-            j += 1
-        deduplicated_detections.append(current)
-        i += j + 1
-    return deduplicated_detections
 
 
 # Combine rectangles that overlap each other.
 # The coordinates for the combined bounding box are the minimum coordinates that encapsulate all of the individual bounding boxes.
 def combine_intersecting_rectangles(rectangles):
-    if len(rectangles) <= 1:
-        return rectangles
-
-    combined_rectangles = []
-    sorted_rectangles = sorted(rectangles, key=lambda y: (y[0], y[1], y[2], y[3]))
-    i = 0
-    while i < len(sorted_rectangles) - 1:
-        current = sorted_rectangles[i]
-        j = 0
-        while (
-            i + j < len(sorted_rectangles)
-            and intersection_area(current, sorted_rectangles[j]) > 0
-        ):
-            current = combine_rectangles(current, sorted_rectangles[j])
-            j += 1
-        combined_rectangles.append(current)
-        i += j + 1
-    return combined_rectangles
+    return merge_items(
+        sorted(rectangles, key=tuple),
+        lambda r1, r2: (intersection_area(r1, r2) or 0) > 0,
+        combine_rectangles,
+    )
 
 
 def inference_hailo(
@@ -205,7 +199,7 @@ def inference_hailo(
     #   score
     #   rectangle
     #   label
-    results = list()
+    results = []
     for class_id, detections in enumerate(output):
         if match_labels and labels[class_id] not in match_labels:
             continue
@@ -272,7 +266,7 @@ def inference_tensorflow(
         detected_scores = interpreter.get_tensor(output_details[2]["index"])[0]
         num_boxes = int(interpreter.get_tensor(output_details[3]["index"]).item())
 
-    detections = list()
+    detections = []
     # detection:
     #   score
     #   rectangle
@@ -390,6 +384,25 @@ async def update_gps_mp4_metadata(gpsd: gps.aiogps.aiogps, gps_mp4_metadata: dic
         return {}
 
 
+# Write the GPS location to an XMP sidecar file for the given video.
+# Returns the FFmpeg arguments which add the location to the video.
+def write_gps_mp4_metadata(file: str, gps_mp4_metadata: dict) -> str:
+    latitude = gps_mp4_metadata.get("latitude")
+    longitude = gps_mp4_metadata.get("longitude")
+    # There is no altitude when the GPS only has a two-dimensional fix.
+    altitude = gps_mp4_metadata.get("altitude")
+    if latitude is None or longitude is None:
+        logger.warning("No GPS fix")
+        return ""
+    with open(file + ".xmp", "w") as xmp_file:
+        xmp_file.write(xmp_xml(altitude, latitude, longitude))
+    logger.debug(f"MP4 GPS metadata: {gps_mp4_metadata}")
+    location = f"{longitude}+{latitude}"
+    if altitude is not None:
+        location += f"+{altitude}"
+    return f"-metadata:g location={location} -metadata:g location-eng={location} "
+
+
 async def update_gps_exif_metadata(gpsd: gps.aiogps.aiogps, gps_exif_metadata: dict):
     try:
         while True:
@@ -439,7 +452,7 @@ async def update_gps_exif_metadata(gpsd: gps.aiogps.aiogps, gps_exif_metadata: d
                     number_to_exif_rational(abs(latitude[2])),
                 )
                 gps_exif_metadata[piexif.GPSIFD.GPSLatitudeRef] = (
-                    "N" if latitude[0] > 0 else "S"
+                    "N" if gpsd.fix.latitude >= 0 else "S"
                 )
 
             if gps.isfinite(gpsd.fix.longitude):
@@ -452,7 +465,7 @@ async def update_gps_exif_metadata(gpsd: gps.aiogps.aiogps, gps_exif_metadata: d
                     number_to_exif_rational(abs(longitude[2])),
                 )
                 gps_exif_metadata[piexif.GPSIFD.GPSLongitudeRef] = (
-                    "E" if longitude[0] > 0 else "W"
+                    "E" if gpsd.fix.longitude >= 0 else "W"
                 )
 
             gps_exif_metadata[piexif.GPSIFD.GPSMeasureMode] = str(fix_mode)
@@ -487,7 +500,7 @@ def captured_file(filename: str, detections, job):
 
 # Sort detections from the lowest confidence rating to the highest confidence rating.
 def sort_detections_by_confidence(detections: list):
-    return sorted(detections, key=lambda x: x[0], reverse=True)
+    return sorted(detections, key=lambda x: x[0])
 
 
 # Widen a bounding box rectangle.
@@ -689,7 +702,7 @@ async def detect_and_capture(
 
         detection_names = "detection"
         if labels:
-            detection_names = "-".join([i[2] for i in detections])
+            detection_names = "-".join([i[2] for i in reversed(detections)])
         filename = os.path.join(output_directory, f"{detection_names}-{frame}.jpg")
         if has_autofocus:
             if not picam2.wait(focus_cycle_job):
@@ -845,23 +858,11 @@ async def detect_and_record(
 
         detection_names = "detection"
         if labels:
-            detection_names = "-".join([i[2] for i in detections])
+            detection_names = "-".join([i[2] for i in reversed(detections)])
         file = os.path.join(output_directory, f"{detection_names}-{frame}.mp4")
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         ffmpeg_command = f"-metadata:g creation_time={now} "
-        if gps_mp4_metadata:
-            ffmpeg_command += f"-metadata:g location={gps_mp4_metadata['longitude']}+{gps_mp4_metadata['latitude']}+{gps_mp4_metadata['altitude']} -metadata:g location-eng={gps_mp4_metadata['longitude']}+{gps_mp4_metadata['latitude']}+{gps_mp4_metadata['altitude']} "
-            with open(file + ".xmp", "w") as xmp_file:
-                xmp_file.write(
-                    xmp_xml(
-                        gps_mp4_metadata["altitude"],
-                        gps_mp4_metadata["latitude"],
-                        gps_mp4_metadata["longitude"],
-                    )
-                )
-            logger.debug(f"MP4 GPS metadata: {gps_mp4_metadata}")
-        else:
-            logger.warning("No GPS fix")
+        ffmpeg_command += write_gps_mp4_metadata(file, gps_mp4_metadata)
         ffmpeg_command += file
         output = FfmpegOutput(ffmpeg_command, audio=audio)
         encoder_outputs = encoder.output
@@ -1283,13 +1284,6 @@ async def main():
         )
         sys.exit(1)
 
-    if not (
-        args.focal_detection_threshold > 0.0 and args.focal_detection_threshold <= 1.0
-    ):
-        logger.warning(
-            "The focal detection threshold must be a value between 0.0 and 1.0."
-        )
-
     autofocus_mode = (
         controls.AfModeEnum.Auto
         if args.autofocus_mode == "auto"
@@ -1563,19 +1557,7 @@ async def main():
             now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             ffmpeg_command = f"-metadata:g creation_time={now} "
             file = os.path.join(output_directory, f"sample-recording-{timestamp}.mp4")
-            if gps_mp4_metadata:
-                ffmpeg_command += f"-metadata:g location={gps_mp4_metadata['longitude']}+{gps_mp4_metadata['latitude']}+{gps_mp4_metadata['altitude']} -metadata:g location-eng={gps_mp4_metadata['longitude']}+{gps_mp4_metadata['latitude']}+{gps_mp4_metadata['altitude']} "
-                with open(file + ".xmp", "w") as xmp_file:
-                    xmp_file.write(
-                        xmp_xml(
-                            gps_mp4_metadata["altitude"],
-                            gps_mp4_metadata["latitude"],
-                            gps_mp4_metadata["longitude"],
-                        )
-                    )
-                logger.debug(f"MP4 GPS metadata: {gps_mp4_metadata}")
-            else:
-                logger.warning("No GPS fix")
+            ffmpeg_command += write_gps_mp4_metadata(file, gps_mp4_metadata)
             ffmpeg_command += file
             output = FfmpegOutput(ffmpeg_command, audio=args.audio)
             encoder_outputs = encoder.output
@@ -1618,9 +1600,9 @@ async def main():
 
         if args.startup_capture:
             if args.capture_mode == "video":
-                record_sample(gps_mp4_metadata)
+                await record_sample(gps_mp4_metadata)
             else:
-                capture_sample(gps_exif_metadata)
+                await capture_sample(gps_exif_metadata)
 
         if args.stream:
             ffmpeg_command = "-f rtsp"
