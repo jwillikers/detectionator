@@ -17,8 +17,12 @@ def number_to_xmp_rational(number: Real) -> str:
     return str(fraction.numerator) + "/" + str(fraction.denominator)
 
 
-def xmp_xml(altitude: Real, latitude: Real, longitude: Real) -> str:
-    altitude_xmp = number_to_xmp_rational(altitude)
+def xmp_xml(altitude: Real | None, latitude: Real, longitude: Real) -> str:
+    altitude_xmp = (
+        ""
+        if altitude is None
+        else f"<exif:GPSAltitude>{number_to_xmp_rational(altitude)}</exif:GPSAltitude>\n        "
+    )
     latitude_xmp = degrees_decimal_to_degrees_minutes_seconds_xmp(latitude) + (
         "N" if latitude > 0 else "S"
     )
@@ -29,8 +33,7 @@ def xmp_xml(altitude: Real, latitude: Real, longitude: Real) -> str:
     <x:xmpmeta xmlns:x='adobe:ns:meta/'>
     <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
       <rdf:Description rdf:about='' xmlns:exif='http://ns.adobe.com/exif/1.0/'>
-        <exif:GPSAltitude>{altitude_xmp}</exif:GPSAltitude>
-        <exif:GPSLatitude>{latitude_xmp}</exif:GPSLatitude>
+        {altitude_xmp}<exif:GPSLatitude>{latitude_xmp}</exif:GPSLatitude>
         <exif:GPSLongitude>{longitude_xmp}</exif:GPSLongitude>
       </rdf:Description>
     </rdf:RDF>

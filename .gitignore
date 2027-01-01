@@ -1,5 +1,23 @@
+# Asciidoctor
+*.html
+
+# direnv
+.direnv/
+
+# git-hooks.nix
+/.pre-commit-config.yaml
+
+# lychee
+.lycheecache
+
+# Nix
+result
+result/
+
+# Python
 __pycache__/
 .ruff_cache/
 .pytest_cache/
 *venv*/
+
 detectionator.toml
