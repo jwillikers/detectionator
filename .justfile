@@ -2,12 +2,41 @@ default: run
 
 export PYTHONPATH := "${PYTHONPATH}:/usr/local/lib/python3/dist-packages"
 
+alias b := build
+
+# Build an SD card image, i.e. just build detectionator-cpu for an image without support for the AI Kit.
+build config="detectionator" *flags="--accept-flake-config":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    suffix="-sd-image"
+    if [ "$(uname --machine)" = "aarch64" ]; then suffix="-sd-image-native"; fi
+    systemd-inhibit nix build {{ flags }} ".#{{ config }}$suffix"
+
+alias c := check
+
+check: && format
+    yamllint .
+    ruff check .
+    pytest
+    asciidoctor *.adoc
+    lychee --cache *.html
+    nix flake check
+
+alias d := deploy
+
+# Deploy to a running Detectionator with deploy-rs, i.e. just deploy detectionator-cpu "--hostname 192.168.1.100".
+deploy target="detectionator" options="":
+    systemd-inhibit --what=sleep:shutdown deploy --skip-checks {{ options }} ".#{{ target }}"
+
+# Flash the built SD card image to a device, i.e. just flash /dev/mmcblk0.
+flash device:
+    zstdcat result/sd-image/*.img.zst | sudo dd bs=4M status=progress conv=fsync of={{ device }}
+
 alias f := format
 alias fmt := format
 
 format:
-    venv/bin/ruff format .
-    just --fmt --unstable
+    treefmt
 
 hdr device="/dev/v4l-subdev2" action="enable":
     systemctl --user stop detectionator.service || true
@@ -38,7 +67,8 @@ init gpsd_version="release-3.25":
     sudo cp etc/default/gpsd /etc/default/gpsd
     sudo systemctl enable --now chrony.service gpsd.service
 
-init-dev: && sync
+# Create the virtual environment used to run the program on the Raspberry Pi.
+init-venv:
     #!/usr/bin/env bash
     set -euxo pipefail
     distro=$(awk -F= '$1=="ID" { print $2 ;}' /etc/os-release)
@@ -46,8 +76,7 @@ init-dev: && sync
         sudo apt-get --yes install ffmpeg hailo-all libatlas-base-dev python3-dev python3-picamera2 python3-venv
     fi
     [ -d venv ] || python -m venv --system-site-packages venv
-    venv/bin/python -m pip install --requirement requirements-dev.txt
-    venv/bin/pre-commit install
+    venv/bin/python -m pip install --requirement requirements.txt
 
 alias install := install-system
 
@@ -92,8 +121,8 @@ install-user: init
 alias l := lint
 
 lint:
-    venv/bin/yamllint .
-    venv/bin/ruff check --fix .
+    yamllint .
+    ruff check --fix .
 
 alias r := run
 
@@ -104,28 +133,26 @@ run model="models/mobilenet_v2.tflite" label="models/coco_labels.txt" output=(ho
         --output {{ output }} \
         {{ args }}
 
-sync:
-    venv/bin/pip-sync requirements-dev.txt requirements.txt
-
 alias t := test
 
-test:
-    venv/bin/pytest
+test *args:
+    pytest {{ args }}
 
 alias u := update
 alias up := update
 
-update:
-    venv/bin/pip-compile \
-        --allow-unsafe \
+update: && update-requirements
+    nix run ".#update-nix-direnv"
+    nix run ".#update-nixos-release"
+    nix flake update
+
+# Update the Python dependencies for Raspberry Pi OS Bookworm, which uses Python 3.11.
+update-requirements:
+    uv pip compile \
+        --custom-compile-command "just update-requirements" \
         --generate-hashes \
-        --reuse-hashes \
-        --upgrade \
-        requirements-dev.in
-    venv/bin/pip-compile \
-        --allow-unsafe \
-        --generate-hashes \
-        --reuse-hashes \
+        --output-file requirements.txt \
+        --python-platform aarch64-manylinux_2_36 \
+        --python-version 3.11 \
         --upgrade \
         requirements.in
-    venv/bin/pre-commit autoupdate

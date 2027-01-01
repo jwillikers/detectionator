@@ -1,0 +1,9 @@
+[default]
+extend-ignore-re = [
+  "sha256[[:space:]]*=[[:space:]]*\"[[:alnum:]]+\"",
+  "hash[[:space:]]*=[[:space:]]*\"[[:alnum:]]+\"",
+]
+
+[default.extend-identifiers]
+# The altitude attribute from gpsd, height above ellipsoid.
+altHAE = "altHAE"
